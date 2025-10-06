@@ -5,7 +5,7 @@ use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_logger::Config;
 use web_sys::{Document, HtmlCanvasElement, window};
-use wgpu::{Backends, InstanceDescriptor, SurfaceTarget};
+use wgpu::{Backends, InstanceDescriptor};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -18,11 +18,11 @@ fn document() -> Document {
     window().unwrap().document().unwrap()
 }
 
-//ok garmin
 struct App {
     canvas: HtmlCanvasElement,
     window: Option<Arc<Window>>,
     state: Rc<RefCell<Option<RenderState>>>,
+    gui: Rc<RefCell<Option<GuiState>>>,
 }
 
 struct RenderState {
@@ -30,6 +30,12 @@ struct RenderState {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+}
+
+struct GuiState {
+    ctx: egui::Context,
+    winit: egui_winit::State,
+    renderer: egui_wgpu::Renderer,
 }
 
 impl ApplicationHandler for App {
@@ -49,13 +55,16 @@ impl ApplicationHandler for App {
         self.window = Some(window.clone());
 
         let canvas = self.canvas.clone();
-        let state = self.state.clone();
+        let state_slot = self.state.clone();
+        let gui_slot = self.gui.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
             match init_wgpu(window, canvas).await {
-                Ok(render_state) => {
+                Ok((render_state, gui_state)) => {
                     info!("wgpu initialized successfully");
-                    *state.borrow_mut() = Some(render_state);
+                    *state_slot.borrow_mut() = Some(render_state);
+                    info!("egui initialized successfully");
+                    *gui_slot.borrow_mut() = Some(gui_state);
                 }
                 Err(e) => error!("Failed to initialize wgpu: {}", e),
             }
@@ -68,15 +77,26 @@ impl ApplicationHandler for App {
         _window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        // Feed events to egui (only if gui is ready)
+        if let Some(gui) = self.gui.borrow_mut().as_mut() {
+            if let Some(window) = self.window.as_ref() {
+                let _resp = gui.winit.on_window_event(window, &event);
+            }
+        }
+
         match event {
             WindowEvent::RedrawRequested => {
-                if let Some(state) = self.state.borrow_mut().as_mut() {
-                    self.render(state);
+                let mut state_ref = self.state.borrow_mut();
+                let mut gui_ref = self.gui.borrow_mut();
+                if let (Some(state), Some(gui)) = (state_ref.as_mut(), gui_ref.as_mut()) {
+                    self.render(state, gui);
                 }
             }
+
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
+
             _ => {}
         }
     }
@@ -89,7 +109,7 @@ impl ApplicationHandler for App {
 }
 
 impl App {
-    fn render(&self, state: &mut RenderState) {
+    fn render(&self, state: &mut RenderState, gui: &mut GuiState) {
         let window = self.window.as_ref().unwrap();
         let size = window.inner_size();
 
@@ -118,14 +138,72 @@ impl App {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
+        // 1) egui input
+        let raw_input = gui.winit.take_egui_input(&window);
+
+        // 2) egui frame
+        let egui_ctx = &gui.ctx;
+        egui_ctx.begin_pass(raw_input);
+
+        // 3) Build UI
+        egui::TopBottomPanel::top("top").show(egui_ctx, |ui| {
+            ui.heading("Hello from egui on WebGPU");
+        });
+        egui::Window::new("Demo").show(egui_ctx, |ui| {
+            ui.label("This is rendered via egui-wgpu");
+            if ui.button("Click me").clicked() {
+                info!("egui button clicked");
+            }
+        });
+
+        // 4) End frame
+        let full_output = egui_ctx.end_pass();
+        let paint_jobs = egui_ctx.tessellate(full_output.shapes, egui_ctx.pixels_per_point());
+
+        // 5) Platform output (cursor, copy, …)
+        gui.winit
+            .handle_platform_output(&window, full_output.platform_output);
+
+        let screen_desc = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [state.config.width, state.config.height],
+            pixels_per_point: egui_ctx.pixels_per_point(),
+        };
+
+        // 6) Upload textures/buffers needed by egui
+        {
+            let mut encoder =
+                state
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("egui-prep"),
+                    });
+
+            for (id, image_delta) in &full_output.textures_delta.set {
+                gui.renderer
+                    .update_texture(&state.device, &state.queue, *id, image_delta);
+            }
+
+            gui.renderer.update_buffers(
+                &state.device,
+                &state.queue,
+                &mut encoder,
+                &paint_jobs,
+                &screen_desc,
+            );
+
+            state.queue.submit(Some(encoder.finish()));
+        }
+
+        // 7) Record render passes: clear then egui
         let mut encoder = state
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("render-encoder"),
             });
 
+        // Optional clear pass
         {
-            let _rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
@@ -139,12 +217,21 @@ impl App {
                         }),
                         store: wgpu::StoreOp::Store,
                     },
-                    depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
+
+            let mut rpass = rpass.forget_lifetime();
+
+            // egui render (encoder + view API)
+            gui.renderer.render(&mut rpass, &paint_jobs, &screen_desc);
+        }
+
+        // 8) Free any textures egui is done with
+        for id in &full_output.textures_delta.free {
+            gui.renderer.free_texture(id);
         }
 
         state.queue.submit(Some(encoder.finish()));
@@ -152,7 +239,10 @@ impl App {
     }
 }
 
-async fn init_wgpu(window: Arc<Window>, canvas: HtmlCanvasElement) -> Result<RenderState, String> {
+async fn init_wgpu(
+    window: Arc<Window>,
+    _canvas: HtmlCanvasElement,
+) -> Result<(RenderState, GuiState), String> {
     info!("Initializing wgpu...");
 
     let instance = wgpu::Instance::new(&InstanceDescriptor {
@@ -179,7 +269,7 @@ async fn init_wgpu(window: Arc<Window>, canvas: HtmlCanvasElement) -> Result<Ren
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
+            required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
             label: Some("main-device"),
             ..Default::default()
@@ -214,13 +304,36 @@ async fn init_wgpu(window: Arc<Window>, canvas: HtmlCanvasElement) -> Result<Ren
     surface.configure(&device, &config);
 
     info!("Surface configured");
+    info!("Initializing egui...");
 
-    Ok(RenderState {
-        surface,
-        device,
-        queue,
-        config,
-    })
+    let ctx = egui::Context::default();
+
+    // On wasm, keep clipboard None. You can wire a custom one later if you want.
+    let winit = egui_winit::State::new(
+        ctx.clone(),
+        egui::ViewportId::ROOT,
+        &window,
+        None, // clipboard
+        None, // viewport
+        None, // theme override
+    );
+
+    // egui renderer uses the same surface format
+    let renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
+
+    Ok((
+        RenderState {
+            surface,
+            device,
+            queue,
+            config,
+        },
+        GuiState {
+            ctx,
+            winit,
+            renderer,
+        },
+    ))
 }
 
 #[wasm_bindgen(start)]
@@ -242,6 +355,7 @@ pub async fn init() -> Result<(), JsValue> {
         canvas,
         window: None,
         state: Rc::new(RefCell::new(None)),
+        gui: Rc::new(RefCell::new(None)),
     };
 
     event_loop.run_app(&mut app).unwrap();

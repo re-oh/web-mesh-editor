@@ -5,7 +5,7 @@ cargo build --package server
 echo "done"
 
 echo "building wasm.."
-wasm-pack build ./wasm-backend --out-dir ./web/pkg --target web
+wasm-pack build ./wasm-backend --out-dir ../web/pkg --target web
 echo "done"
 
 echo "building bin.."

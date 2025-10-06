@@ -16,8 +16,13 @@ web-sys = {version = "0.3.81", features=[  "Window",
   "HtmlCanvasElement",
   "console",]}
 console_error_panic_hook = "0.1.7"
-wgpu = { version = "27.0.1", features=["webgpu"]}
+wgpu = { version = "25.0.2", features=["webgpu"]}
 wasm-logger = "0.2.0"
 log = "0.4.28"
 wasm-bindgen-futures = "0.4.54"
 winit = { version = "0.30.12", default-features = false, features=["rwh_06"] }
+glam ="0.30.8"
+bytemuck = { version = "1.24.0", features = ["derive"] }
+egui = "0.32.3"
+egui-winit = { version = "0.32.3" , default-features = false, features = ["links"]}
+egui-wgpu = { version = "0.32.3" }
