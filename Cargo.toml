@@ -1,0 +1,14 @@
+[package]
+name = "web-gpu"
+version.workspace = true
+edition.workspace = true
+
+[workspace]
+members = ["server", "wasm-backend"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+server = { version = "0.1.0", path = "./server" }

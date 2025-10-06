@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebGPU Testing</title>
+</head>
+<body style="width: 100vw; height: 100vh; margin: 0; padding: 0; overflow: hidden;">
+    <h1 style="position: absolute; left: 10px; top: 10px; color: aliceblue; font-family: monospace; z-index: 10;">
+        WebGPU Testing environment
+    </h1>
+</body>
+</html>
+
+<script type="module">
+    import init from "./pkg/wasm_backend.js";
+    
+    const body = document.querySelector("body");
+    const canvas = document.createElement("canvas");
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    canvas.style.display = "block";
+    canvas.style.position = "absolute";
+    canvas.style.top = "0";
+    canvas.style.left = "0";
+
+    body.appendChild(canvas);
+
+    window.addEventListener("resize", () => {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    });
+
+    await init();
+</script>

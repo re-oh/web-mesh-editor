@@ -1,0 +1,23 @@
+[package]
+name = "wasm-backend"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+web-sys = {version = "0.3.81", features=[  "Window",
+  "Document",
+  "Element",
+  "HtmlElement",
+  "HtmlInputElement",
+  "HtmlCanvasElement",
+  "console",]}
+console_error_panic_hook = "0.1.7"
+wgpu = { version = "27.0.1", features=["webgpu"]}
+wasm-logger = "0.2.0"
+log = "0.4.28"
+wasm-bindgen-futures = "0.4.54"
+winit = { version = "0.30.12", default-features = false, features=["rwh_06"] }
